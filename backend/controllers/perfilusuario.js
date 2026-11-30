@@ -1,4 +1,4 @@
-import { supabase } from '../config/supabase.js';
+import { pool } from '../config/supabase.js';
 
 // Busca el id_usuario ya sea por ID o por correo guardado en sesión
 const resolverIdUsuario = async (req) => {
@@ -10,18 +10,20 @@ const resolverIdUsuario = async (req) => {
   const email = (req.query.email || req.body?.email_actual || req.body?.email || '').trim();
   if (!email) return null;
 
-  const { data, error } = await supabase
-    .from('correo_electronico')
-    .select('id_usuario')
-    .eq('direccion_email', email)
-    .limit(1);
+  const { rows } = await pool.query(
+    `SELECT id_usuario
+     FROM correo_electronico
+     WHERE direccion_email = $1
+     LIMIT 1`,
+    [email]
+  );
 
-  if (error) throw error;
-  return data?.[0]?.id_usuario || null;
+  return rows[0]?.id_usuario || null;
 };
 
+// ==========================================
 // 1. OBTENER PERFIL DEL USUARIO
-
+// ==========================================
 export const obtenerPerfil = async (req, res) => {
   try {
     const idUsuario = await resolverIdUsuario(req);
@@ -30,46 +32,50 @@ export const obtenerPerfil = async (req, res) => {
     }
 
     const [usuarioRes, correoRes, telefonoRes, direccionRes] = await Promise.all([
-      supabase
-        .from('usuario')
-        .select('id_usuario, nombre_1, nombre_2, apellido_1, apellido_2')
-        .eq('id_usuario', idUsuario)
-        .maybeSingle(),
-      supabase
-        .from('correo_electronico')
-        .select('direccion_email')
-        .eq('id_usuario', idUsuario)
-        .limit(1),
-      supabase
-        .from('telefono')
-        .select('numero')
-        .eq('id_usuario', idUsuario)
-        .limit(1),
-      supabase
-        .from('direccion')
-        .select('direccion_completa')
-        .eq('usuario_id_usuario', idUsuario)
-        .limit(1)
+      pool.query(
+        `SELECT id_usuario, nombre_1, nombre_2, apellido_1, apellido_2
+         FROM usuario
+         WHERE id_usuario = $1
+         LIMIT 1`,
+        [idUsuario]
+      ),
+      pool.query(
+        `SELECT direccion_email
+         FROM correo_electronico
+         WHERE id_usuario = $1
+         LIMIT 1`,
+        [idUsuario]
+      ),
+      pool.query(
+        `SELECT numero
+         FROM telefono
+         WHERE id_usuario = $1
+         LIMIT 1`,
+        [idUsuario]
+      ),
+      pool.query(
+        `SELECT direccion_completa
+         FROM direccion
+         WHERE usuario_id_usuario = $1
+         LIMIT 1`,
+        [idUsuario]
+      )
     ]);
 
-    if (usuarioRes.error) throw usuarioRes.error;
-    if (correoRes.error) throw correoRes.error;
-    if (telefonoRes.error) throw telefonoRes.error;
-    if (direccionRes.error) throw direccionRes.error;
-
-    if (!usuarioRes.data) {
+    const usuario = usuarioRes.rows[0];
+    if (!usuario) {
       return res.status(404).json({ error: 'Usuario no encontrado.' });
     }
 
     return res.json({
       perfil: {
-        nombre_1: usuarioRes.data.nombre_1 || '',
-        nombre_2: usuarioRes.data.nombre_2 || '',
-        apellido_1: usuarioRes.data.apellido_1 || '',
-        apellido_2: usuarioRes.data.apellido_2 || '',
-        email: correoRes.data?.[0]?.direccion_email || '',
-        numero_tel: telefonoRes.data?.[0]?.numero || '',
-        direccion: direccionRes.data?.[0]?.direccion_completa || ''
+        nombre_1: usuario.nombre_1 || '',
+        nombre_2: usuario.nombre_2 || '',
+        apellido_1: usuario.apellido_1 || '',
+        apellido_2: usuario.apellido_2 || '',
+        email: correoRes.rows[0]?.direccion_email || '',
+        numero_tel: telefonoRes.rows[0]?.numero || '',
+        direccion: direccionRes.rows[0]?.direccion_completa || ''
       }
     });
   } catch (error) {
@@ -78,10 +84,12 @@ export const obtenerPerfil = async (req, res) => {
   }
 };
 
-
+// ==========================================
 // 2. ACTUALIZAR PERFIL DEL USUARIO
-
+// ==========================================
 export const actualizarPerfil = async (req, res) => {
+  const client = await pool.connect();
+
   try {
     const idUsuario = await resolverIdUsuario(req);
     if (!idUsuario) {
@@ -100,79 +108,71 @@ export const actualizarPerfil = async (req, res) => {
       return res.status(400).json({ error: 'Primer nombre, primer apellido y correo son obligatorios.' });
     }
 
-    // 1. Actualizar tabla usuario
-    const { error: userError } = await supabase
-      .from('usuario')
-      .update({ nombre_1, nombre_2, apellido_1, apellido_2 })
-      .eq('id_usuario', idUsuario);
+    await client.query('BEGIN');
 
-    if (userError) throw userError;
+    // 1. Actualizar tabla usuario
+    await client.query(
+      `UPDATE usuario
+       SET nombre_1 = $1, nombre_2 = $2, apellido_1 = $3, apellido_2 = $4
+       WHERE id_usuario = $5`,
+      [nombre_1, nombre_2, apellido_1, apellido_2, idUsuario]
+    );
 
     // 2. Actualizar o crear correo
-    const { data: correoActual, error: errBuscarCorreo } = await supabase
-      .from('correo_electronico')
-      .select('id_usuario')
-      .eq('id_usuario', idUsuario)
-      .limit(1);
+    const { rows: correoActual } = await client.query(
+      `SELECT id_usuario FROM correo_electronico WHERE id_usuario = $1 LIMIT 1`,
+      [idUsuario]
+    );
 
-    if (errBuscarCorreo) throw errBuscarCorreo;
-
-    if (correoActual?.length) {
-      const { error } = await supabase
-        .from('correo_electronico')
-        .update({ direccion_email: email })
-        .eq('id_usuario', idUsuario);
-      if (error) throw error;
+    if (correoActual.length > 0) {
+      await client.query(
+        `UPDATE correo_electronico SET direccion_email = $1 WHERE id_usuario = $2`,
+        [email, idUsuario]
+      );
     } else {
-      const { error } = await supabase
-        .from('correo_electronico')
-        .insert([{ direccion_email: email, tipo: 'Personal', id_usuario: idUsuario }]);
-      if (error) throw error;
+      await client.query(
+        `INSERT INTO correo_electronico (direccion_email, tipo, id_usuario) VALUES ($1, 'Personal', $2)`,
+        [email, idUsuario]
+      );
     }
 
     // 3. Actualizar o crear teléfono
-    const { data: telActual, error: errBuscarTel } = await supabase
-      .from('telefono')
-      .select('id_usuario')
-      .eq('id_usuario', idUsuario)
-      .limit(1);
+    const { rows: telActual } = await client.query(
+      `SELECT id_usuario FROM telefono WHERE id_usuario = $1 LIMIT 1`,
+      [idUsuario]
+    );
 
-    if (errBuscarTel) throw errBuscarTel;
-
-    if (telActual?.length) {
-      const { error } = await supabase
-        .from('telefono')
-        .update({ numero: numero_tel })
-        .eq('id_usuario', idUsuario);
-      if (error) throw error;
+    if (telActual.length > 0) {
+      await client.query(
+        `UPDATE telefono SET numero = $1 WHERE id_usuario = $2`,
+        [numero_tel, idUsuario]
+      );
     } else if (numero_tel) {
-      const { error } = await supabase
-        .from('telefono')
-        .insert([{ numero: numero_tel, tipo: 'Celular', id_usuario: idUsuario }]);
-      if (error) throw error;
+      await client.query(
+        `INSERT INTO telefono (numero, tipo, id_usuario) VALUES ($1, 'Celular', $2)`,
+        [numero_tel, idUsuario]
+      );
     }
 
     // 4. Actualizar o crear dirección
-    const { data: dirActual, error: errBuscarDir } = await supabase
-      .from('direccion')
-      .select('usuario_id_usuario')
-      .eq('usuario_id_usuario', idUsuario)
-      .limit(1);
+    const { rows: dirActual } = await client.query(
+      `SELECT usuario_id_usuario FROM direccion WHERE usuario_id_usuario = $1 LIMIT 1`,
+      [idUsuario]
+    );
 
-    if (errBuscarDir) throw errBuscarDir;
-
-    if (dirActual?.length) {
-      const { error } = await supabase
-        .from('direccion')
-        .update({ direccion_completa: direccion })
-        .eq('usuario_id_usuario', idUsuario);
-      if (error) throw error;
+    if (dirActual.length > 0) {
+      await client.query(
+        `UPDATE direccion SET direccion_completa = $1 WHERE usuario_id_usuario = $2`,
+        [direccion, idUsuario]
+      );
     } else if (direccion) {
-      const { error } = await supabase
-        .from('direccion')
-        .insert([{ direccion_completa: direccion, usuario_id_usuario: idUsuario }]);
-      if (error) throw error;
+      await client.query(
+        `INSERT INTO direccion (direccion_completa, usuario_id_usuario) VALUES ($1, $2)`,
+        [direccion, idUsuario]
+      );
     }
+
+    await client.query('COMMIT');
 
     return res.json({
       mensaje: 'Perfil actualizado correctamente.',
@@ -187,7 +187,10 @@ export const actualizarPerfil = async (req, res) => {
       }
     });
   } catch (error) {
+    await client.query('ROLLBACK');
     console.error('❌ Error al actualizar perfil:', error);
     return res.status(500).json({ error: 'No se pudo actualizar el perfil.', detalle: error.message });
+  } finally {
+    client.release();
   }
 };

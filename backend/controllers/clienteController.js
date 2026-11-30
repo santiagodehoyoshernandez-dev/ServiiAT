@@ -1,64 +1,41 @@
-import { supabase } from '../config/supabase.js';
+import { pool } from '../config/supabase.js';
 
 export const obtenerHistorialCliente = async (req, res) => {
   const { id } = req.params; // El ID del cliente que inició sesión
 
   try {
-    const { data, error } = await supabase
-      .from('solicitud')
-      .select(`
-        id_solicitud, 
-        fecha_solicitud, 
-        descripcion, 
-        direccion_servicio,
-        estado ( nombre_estado ),
-        equipo ( nombre_equipo, marca_equipo )
-      `)
-      .eq('usuario_id_cliente', id)
-      .order('id_solicitud', { ascending: false });
+    const queryHistorial = `
+      SELECT 
+        s.id_solicitud,
+        s.fecha_solicitud,
+        s.descripcion,
+        s.direccion_servicio,
+        e.nombre_estado,
+        eq.nombre_equipo,
+        eq.marca_equipo,
+        os.precio_servicio,
+        t.id_ticket
+      FROM solicitud s
+      LEFT JOIN estado e ON s.id_estado_solicitud = e.id_estado
+      LEFT JOIN equipo eq ON s.id_equipo = eq.id_equipo
+      LEFT JOIN orden_servicio os ON s.id_solicitud = os.id_solicitud
+      LEFT JOIN ticket t ON os.id_orden_servicio = t.id_orden_servicio
+      WHERE s.usuario_id_cliente = $1
+      ORDER BY s.id_solicitud DESC
+    `;
 
-    if (error) throw error;
+    const { rows } = await pool.query(queryHistorial, [id]);
 
-    const idsSolicitud = data.map((solicitud) => solicitud.id_solicitud);
-    const ordenesPorSolicitud = new Map();
-    const solicitudesPagadas = new Set();
-
-    if (idsSolicitud.length > 0) {
-      const { data: ordenes, error: ordenesError } = await supabase
-        .from('orden_servicio')
-        .select('id_orden_servicio, id_solicitud, precio_servicio')
-        .in('id_solicitud', idsSolicitud);
-
-      if (ordenesError) throw ordenesError;
-
-      for (const orden of ordenes || []) {
-        ordenesPorSolicitud.set(orden.id_solicitud, orden);
-      }
-
-      const idsOrden = (ordenes || []).map((orden) => orden.id_orden_servicio);
-      if (idsOrden.length > 0) {
-        const { data: tickets, error: ticketsError } = await supabase
-          .from('ticket')
-          .select('id_orden_servicio')
-          .in('id_orden_servicio', idsOrden);
-
-        if (ticketsError) throw ticketsError;
-        for (const ticket of tickets || []) {
-          solicitudesPagadas.add(ticket.id_orden_servicio);
-        }
-      }
-    }
-
-    const resultadoPlano = data.map(s => ({
+    const resultadoPlano = rows.map((s) => ({
       id_solicitud: s.id_solicitud,
       fecha_solicitud: s.fecha_solicitud,
       descripcion: s.descripcion,
       direccion_servicio: s.direccion_servicio,
-      nombre_estado: s.estado?.nombre_estado || "Pendiente",
-      nombre_equipo: s.equipo?.nombre_equipo || "Equipo no especificado",
-      marca_equipo: s.equipo?.marca_equipo || "No especificada",
-      precio_servicio: ordenesPorSolicitud.get(s.id_solicitud)?.precio_servicio ?? null,
-      pagado: solicitudesPagadas.has(ordenesPorSolicitud.get(s.id_solicitud)?.id_orden_servicio)
+      nombre_estado: s.nombre_estado || "Pendiente",
+      nombre_equipo: s.nombre_equipo || "Equipo no especificado",
+      marca_equipo: s.marca_equipo || "No especificada",
+      precio_servicio: s.precio_servicio !== null ? Number(s.precio_servicio) : null,
+      pagado: s.id_ticket !== null
     }));
 
     res.json(resultadoPlano);

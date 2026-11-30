@@ -1,21 +1,23 @@
-import { supabase } from '../config/supabase.js';
+import { pool } from '../config/supabase.js';
 
+// ==========================================
+// 1. OBTENER HORARIOS OCUPADOS
+// ==========================================
+export const obtenerHorariosOcupados = async (req, res) => {
+  try {
+    // TO_CHAR asegura que fecha_solicitud llegue como texto 'YYYY-MM-DD' igual que en Supabase
+    const { rows } = await pool.query(
+      `SELECT 
+        TO_CHAR(fecha_solicitud, 'YYYY-MM-DD') AS fecha_solicitud, 
+        hora_servicio
+       FROM solicitud
+       WHERE id_estado_solicitud <> 4`
+    );
 
-export const obtenerHorariosOcupados = async(req, res)=>{
-  try{
-    const {data,error}=await supabase
-    .from('solicitud')
-    .select('fecha_solicitud,hora_servicio')
-      .neq('id_estado_solicitud',4);
-
-
-      if(error) throw error;
-
-
-    const agrupado = data.reduce((acc, item) => {
+    const agrupado = rows.reduce((acc, item) => {
       if (!item.fecha_solicitud || !item.hora_servicio) return acc;
-     
-      const fechaExistente = acc.find(f => f.fecha === item.fecha_solicitud);
+
+      const fechaExistente = acc.find((f) => f.fecha === item.fecha_solicitud);
       if (fechaExistente) {
         fechaExistente.horas.push(item.hora_servicio);
       } else {
@@ -24,7 +26,6 @@ export const obtenerHorariosOcupados = async(req, res)=>{
       return acc;
     }, []);
 
-
     res.json(agrupado);
   } catch (error) {
     console.error("Error al consultar horarios ocupados:", error);
@@ -32,44 +33,38 @@ export const obtenerHorariosOcupados = async(req, res)=>{
   }
 };
 
-
-
-
-export const crearSolicitud = async(req, res) => {
+// ==========================================
+// 2. CREAR SOLICITUD Y EQUIPO
+// ==========================================
+export const crearSolicitud = async (req, res) => {
   const {
     equipo, modelo, categoria, fecha,
     descripcion, direccion, id_cliente, hora_servicio
   } = req.body;
 
-
   const horaCoincide = typeof hora_servicio === 'string'
     ? hora_servicio.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i)
     : null;
-
 
   if (!horaCoincide || Number(horaCoincide[1]) < 1 || Number(horaCoincide[1]) > 12) {
     return res.status(400).json({ error: 'Selecciona una hora de servicio válida.' });
   }
 
-
   const hora12 = Number(horaCoincide[1]) % 12;
   const hora24 = hora12 + (horaCoincide[3].toUpperCase() === 'PM' ? 12 : 0);
   const horaServicioDb = `${String(hora24).padStart(2, '0')}:${horaCoincide[2]}:00`;
 
-
   try {
-    const { data: horarioOcupado, error: errVerificacion } = await supabase
-      .from('solicitud')
-      .select('id_solicitud')
-      .eq('fecha_solicitud', fecha)
-      .eq('hora_servicio', horaServicioDb)
-      .neq('id_estado_solicitud', 4);
+    const { rows: horarioOcupado } = await pool.query(
+      `SELECT id_solicitud
+       FROM solicitud
+       WHERE fecha_solicitud = $1
+         AND hora_servicio = $2
+         AND id_estado_solicitud <> 4`,
+      [fecha, horaServicioDb]
+    );
 
-
-    if (errVerificacion) throw errVerificacion;
-
-
-    if (horarioOcupado && horarioOcupado.length > 0) {
+    if (horarioOcupado.length > 0) {
       return res.status(409).json({
         error: "Lo sentimos, esta fecha y hora ya fue reservada por otro usuario."
       });
@@ -79,78 +74,75 @@ export const crearSolicitud = async(req, res) => {
     return res.status(500).json({ error: error.message || "Error al verificar disponibilidad" });
   }
 
+  const client = await pool.connect();
 
   try {
-    // 1. Buscar el ID de la categoría (Corregido a minúscula: nombre_categoria)
-    const { data: catData, error: catError } = await supabase
-      .from('categoria_equipo')
-      .select('id_categoria_equipo')
-      .eq('nombre_categoria', categoria)
-      .single();
+    await client.query('BEGIN');
 
+    // 1. Buscar el ID de la categoría ('Industrial' o 'Doméstico')
+    const { rows: catRows } = await client.query(
+      `SELECT id_categoria_equipo
+       FROM categoria_equipo
+       WHERE nombre_categoria = $1
+       LIMIT 1`,
+      [categoria]
+    );
 
-    if (catError || !catData) throw new Error("Categoría no encontrada");
+    if (!catRows[0]) throw new Error("Categoría no encontrada");
 
+    // 2. Buscar el ID del estado 'Pendiente'
+    const { rows: estadoRows } = await client.query(
+      `SELECT id_estado
+       FROM estado
+       WHERE nombre_estado = 'Pendiente'
+       LIMIT 1`
+    );
 
-    // 2. Buscar el ID del estado 'Pendiente' (Corregido a minúscula: estado)
-    const { data: estadoData, error: estadoError } = await supabase
-      .from('estado')
-      .select('id_estado')
-      .eq('nombre_estado', 'Pendiente')
-      .single();
-
-
-    if (estadoError || !estadoData) throw new Error("Estado no encontrado");
-
+    if (!estadoRows[0]) throw new Error("Estado no encontrado");
 
     // 3. Insertar equipo
-    const { data: equipoResult, error: equipoErr } = await supabase
-      .from('equipo')
-      .insert([{
-        nombre_equipo: equipo,
-        marca_equipo: 'No especificada',
-        modelo_equipo: modelo || 'N/A',
-        id_categoria_equipo: catData.id_categoria_equipo
-      }])
-      .select();
+    const { rows: equipoResult } = await client.query(
+      `INSERT INTO equipo (
+        nombre_equipo, marca_equipo, modelo_equipo, id_categoria_equipo
+      ) VALUES ($1, 'No especificada', $2, $3)
+      RETURNING id_equipo`,
+      [equipo, modelo || 'N/A', catRows[0].id_categoria_equipo]
+    );
 
-
-    if (equipoErr) throw equipoErr;
     const idDelNuevoEquipo = equipoResult[0].id_equipo;
-
-
     const idAdministrador = 2;
 
-
     // 4. Insertar solicitud
-    const { data: solicitudResult, error: solicitudErr } = await supabase
-      .from('solicitud')
-      .insert([{
-        fecha_solicitud: fecha,
-        descripcion: descripcion,
-        direccion_servicio: direccion,
-        usuario_id_administrador: idAdministrador,
-        usuario_id_cliente: id_cliente,
-        id_estado_solicitud: estadoData.id_estado,
-        id_equipo: idDelNuevoEquipo,
-        hora_servicio: horaServicioDb
-      }])
-      .select();
+    const { rows: solicitudResult } = await client.query(
+      `INSERT INTO solicitud (
+        fecha_solicitud, descripcion, direccion_servicio,
+        usuario_id_administrador, usuario_id_cliente,
+        id_estado_solicitud, id_equipo, hora_servicio
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      RETURNING id_solicitud`,
+      [
+        fecha,
+        descripcion,
+        direccion,
+        idAdministrador,
+        id_cliente,
+        estadoRows[0].id_estado,
+        idDelNuevoEquipo,
+        horaServicioDb
+      ]
+    );
 
-
-    if (solicitudErr) throw solicitudErr;
-
+    await client.query('COMMIT');
 
     res.json({
-      mensaje: "¡Solicitud y equipo guardados en Supabase con éxito!",
+      mensaje: "¡Solicitud y equipo guardados en PostgreSQL con éxito!",
       id_solicitud: solicitudResult[0].id_solicitud
     });
-
-
   } catch (error) {
+    await client.query('ROLLBACK');
     console.error("❌ Error al insertar solicitud:", error);
     res.status(500).json({ error: error.message || "Error al guardar solicitud" });
-
-
+  } finally {
+    client.release();
   }
-}
+};

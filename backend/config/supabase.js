@@ -1,9 +1,14 @@
-import { createClient } from '@supabase/supabase-js';
+import pg from 'pg';
 import dotenv from 'dotenv';
 
-dotenv.config(); 
+dotenv.config();
 
-const SUPBASEURL = process.env.VITE_SUPABASE_URL;
-const SUPABASE_API_KEY = process.env.VITE_SUPABASE_API_KEY;
+const { Pool } = pg;
 
-export const supabase = createClient(SUPBASEURL, SUPABASE_API_KEY);
+export const pool = new Pool({
+  host: process.env.DB_HOST,
+  port: Number(process.env.DB_PORT) || 5432,
+  database: process.env.DB_NAME,
+  user: process.env.DB_USER,
+  password: process.env.DB_PASSWORD,
+});

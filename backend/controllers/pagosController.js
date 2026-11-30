@@ -1,35 +1,49 @@
-import { supabase } from '../config/supabase.js';
+import { pool } from '../config/supabase.js';
 
 const obtenerOrdenDelCliente = async (idSolicitud, idCliente) => {
-  const { data: solicitud, error: solicitudError } = await supabase
-    .from('solicitud')
-    .select('id_solicitud, usuario_id_cliente')
-    .eq('id_solicitud', idSolicitud)
-    .single();
+  const { rows: solicitudRows } = await pool.query(
+    `SELECT id_solicitud, usuario_id_cliente
+     FROM solicitud
+     WHERE id_solicitud = $1`,
+    [idSolicitud]
+  );
 
-  if (solicitudError) throw solicitudError;
+  const solicitud = solicitudRows[0];
+  if (!solicitud) {
+    const error = new Error('No se encontró la solicitud.');
+    error.status = 404;
+    throw error;
+  }
+
   if (Number(solicitud.usuario_id_cliente) !== Number(idCliente)) {
     const error = new Error('La solicitud no pertenece a este cliente.');
     error.status = 403;
     throw error;
   }
 
-  const { data: orden, error: ordenError } = await supabase
-    .from('orden_servicio')
-    .select('id_orden_servicio, id_solicitud, precio_servicio')
-    .eq('id_solicitud', idSolicitud)
-    .single();
+  const { rows: ordenRows } = await pool.query(
+    `SELECT id_orden_servicio, id_solicitud, precio_servicio
+     FROM orden_servicio
+     WHERE id_solicitud = $1`,
+    [idSolicitud]
+  );
 
-  if (ordenError) throw ordenError;
+  const orden = ordenRows[0];
+  if (!orden) {
+    const error = new Error('No se encontró la orden de servicio.');
+    error.status = 404;
+    throw error;
+  }
 
-  const { data: ticket, error: ticketError } = await supabase
-    .from('ticket')
-    .select('id_ticket, monto')
-    .eq('id_orden_servicio', orden.id_orden_servicio)
-    .maybeSingle();
+  const { rows: ticketRows } = await pool.query(
+    `SELECT id_ticket, monto
+     FROM ticket
+     WHERE id_orden_servicio = $1
+     LIMIT 1`,
+    [orden.id_orden_servicio]
+  );
 
-  if (ticketError) throw ticketError;
-  return { orden, ticket };
+  return { orden, ticket: ticketRows[0] || null };
 };
 
 const obtenerConfiguracionPaypal = () => {
@@ -232,12 +246,15 @@ export const capturarOrdenPaypal = async (req, res) => {
       return res.status(409).json({ error: 'PayPal no confirmó el pago completo esperado.' });
     }
 
-    const { data: ticketExistente, error: consultaTicketError } = await supabase
-      .from('ticket')
-      .select('id_ticket, monto')
-      .eq('id_orden_servicio', orden.id_orden_servicio)
-      .maybeSingle();
-    if (consultaTicketError) throw consultaTicketError;
+    const { rows: ticketExistenteRows } = await pool.query(
+      `SELECT id_ticket, monto
+       FROM ticket
+       WHERE id_orden_servicio = $1
+       LIMIT 1`,
+      [orden.id_orden_servicio]
+    );
+    const ticketExistente = ticketExistenteRows[0];
+
     if (ticketExistente) {
       return res.json({
         estado: 'aprobado',
@@ -248,24 +265,19 @@ export const capturarOrdenPaypal = async (req, res) => {
     }
 
     const montoCOP = precioCOP.toFixed(2);
-    const { data: ticketGenerado, error: ticketError } = await supabase
-      .from('ticket')
-      .insert([{
-        id_orden_servicio: orden.id_orden_servicio,
-        monto: montoCOP,
-        pago_servicio: Number(montoCOP),
-        metodo_pago: 'PayPal'
-      }])
-      .select('id_ticket')
-      .single();
-
-    if (ticketError) throw ticketError;
+    const { rows: ticketGeneradoRows } = await pool.query(
+      `INSERT INTO ticket (
+        id_orden_servicio, monto, pago_servicio, metodo_pago
+      ) VALUES ($1, $2, $3, 'PayPal')
+      RETURNING id_ticket`,
+      [orden.id_orden_servicio, montoCOP, Number(montoCOP)]
+    );
 
     return res.json({
       estado: 'aprobado',
       monto: montoCOP,
       monto_usd: montoUSD,
-      id_ticket: ticketGenerado.id_ticket,
+      id_ticket: ticketGeneradoRows[0].id_ticket,
       metodo_pago: 'PayPal'
     });
   } catch (error) {

@@ -1,4 +1,4 @@
-import { supabase } from '../config/supabase.js';
+import { pool } from '../config/supabase.js';
 import bcrypt from "bcryptjs";
 import jwt from 'jsonwebtoken';
 
@@ -13,35 +13,51 @@ export const registro = async (req, res) => {
   const salt = bcrypt.genSaltSync(10);
   const claveHasheada = bcrypt.hashSync(clave.trim(), salt);
 
-  try {
-    const { data: resultUser, error: errUser } = await supabase
-      .from('usuario')
-      .insert([{
-        nombre_1, nombre_2, apellido_1, apellido_2, 
-        tipo_documento, documento, 
-        clave: claveHasheada, 
-        fecha_nacimiento, id_roles
-      }])
-      .select();
+  const client = await pool.connect();
 
-    if (errUser) throw errUser;
+  try {
+    await client.query('BEGIN');
+
+    const { rows: resultUser } = await client.query(
+      `INSERT INTO usuario (
+        nombre_1, nombre_2, apellido_1, apellido_2, 
+        tipo_documento, documento, clave, 
+        fecha_nacimiento, id_roles
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      RETURNING id_usuario`,
+      [
+        nombre_1, nombre_2, apellido_1, apellido_2, 
+        tipo_documento, documento, claveHasheada, 
+        fecha_nacimiento, id_roles
+      ]
+    );
     
     const nuevoId = resultUser[0].id_usuario;
 
-    const [resCorreo, resTel, resDir] = await Promise.all([
-      supabase.from('correo_electronico').insert([{ direccion_email: email, tipo: 'Personal', id_usuario: nuevoId }]),
-      supabase.from('telefono').insert([{ numero: numero_tel, tipo: 'Celular', id_usuario: nuevoId }]),
-      supabase.from('direccion').insert([{ direccion_completa: direccion_comp, usuario_id_usuario: nuevoId }])
+    await Promise.all([
+      client.query(
+        `INSERT INTO correo_electronico (direccion_email, tipo, id_usuario) VALUES ($1, 'Personal', $2)`,
+        [email.trim(), nuevoId]
+      ),
+      client.query(
+        `INSERT INTO telefono (numero, tipo, id_usuario) VALUES ($1, 'Celular', $2)`,
+        [numero_tel, nuevoId]
+      ),
+      client.query(
+        `INSERT INTO direccion (direccion_completa, usuario_id_usuario) VALUES ($1, $2)`,
+        [direccion_comp, nuevoId]
+      )
     ]);
 
-    if (resCorreo.error || resTel.error || resDir.error) {
-      return res.status(500).json({ error: "Error al vincular datos adicionales" });
-    }
+    await client.query('COMMIT');
 
-    res.json({ mensaje: "Registro completo en Supabase" });
+    res.json({ mensaje: "Registro completo en PostgreSQL" });
 
   } catch (error) {
-    res.status(500).json({ error: "Error al guardar en Supabase", detalle: error.message });
+    await client.query('ROLLBACK');
+    res.status(500).json({ error: "Error al guardar en PostgreSQL", detalle: error.message });
+  } finally {
+    client.release();
   }
 }; 
 
@@ -49,16 +65,23 @@ export const login = async (req, res) => {
   const { email, password } = req.body;
 
   try {
-    const { data, error } = await supabase
-      .from('usuario')
-      .select(`
-        id_usuario, nombre_1, id_roles, clave, 
-        correo_electronico!inner(direccion_email)
-      `)
-      .eq('correo_electronico.direccion_email', email)
-      .single();
+    const { rows } = await pool.query(
+      `SELECT 
+        u.id_usuario, 
+        u.nombre_1, 
+        u.id_roles, 
+        u.clave, 
+        ce.direccion_email
+      FROM usuario u
+      INNER JOIN correo_electronico ce ON u.id_usuario = ce.id_usuario
+      WHERE ce.direccion_email = $1
+      LIMIT 1`,
+      [email.trim()]
+    );
 
-    if (error || !data) {
+    const data = rows[0];
+
+    if (!data) {
       return res.status(401).json({ mensaje: "Correo no registrado" });
     }
 
@@ -81,7 +104,7 @@ export const login = async (req, res) => {
       rol: rolTexto,
       id: data.id_usuario,
       nombre: data.nombre_1,
-      email,
+      email: data.direccion_email,
       token: generarToken()
     });
 
@@ -98,31 +121,28 @@ export const recuperarcontrasena = async (req, res) => {
   }
 
   try {
-    // 1. Verificar que el correo exista en Supabase
-    const { data: usuario, error } = await supabase
-      .from('usuario')
-      .select(`
-        id_usuario,
-        correo_electronico!inner(direccion_email)
-      `)
-      .eq('correo_electronico.direccion_email', email.trim())
-      .single();
+    const { rows } = await pool.query(
+      `SELECT u.id_usuario
+       FROM usuario u
+       INNER JOIN correo_electronico ce ON u.id_usuario = ce.id_usuario
+       WHERE ce.direccion_email = $1
+       LIMIT 1`,
+      [email.trim()]
+    );
 
-    if (error || !usuario) {
+    const usuario = rows[0];
+
+    if (!usuario) {
       return res.status(404).json({ mensaje: 'No existe una cuenta registrada con ese correo.' });
     }
 
-    // 2. Encriptar la nueva clave igual que en tu registro
     const salt = bcrypt.genSaltSync(10);
     const claveHasheada = bcrypt.hashSync(nuevaPassword.trim(), salt);
 
-    // 3. Actualizar la columna 'clave' en la tabla 'usuario'
-    const { error: errorUpdate } = await supabase
-      .from('usuario')
-      .update({ clave: claveHasheada })
-      .eq('id_usuario', usuario.id_usuario);
-
-    if (errorUpdate) throw errorUpdate;
+    await pool.query(
+      `UPDATE usuario SET clave = $1 WHERE id_usuario = $2`,
+      [claveHasheada, usuario.id_usuario]
+    );
 
     res.json({ mensaje: 'Contraseña actualizada correctamente.' });
   } catch (err) {
