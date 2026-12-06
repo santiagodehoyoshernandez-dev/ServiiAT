@@ -1,10 +1,14 @@
 import { describe, test, expect, jest, beforeEach, afterEach } from '@jest/globals';
 
-const mockFrom = jest.fn();
+const mockQuery = jest.fn();
+const mockClientQuery = jest.fn();
+const mockClientRelease = jest.fn();
+const mockConnect = jest.fn();
 
 jest.unstable_mockModule('../config/supabase.js', () => ({
-  supabase: {
-    from: mockFrom,
+  pool: {
+    query: mockQuery,
+    connect: mockConnect,
   },
 }));
 
@@ -21,7 +25,14 @@ describe('Pruebas de perfil - perfilusuario', () => {
   let consoleErrorSpy;
 
   beforeEach(() => {
-    mockFrom.mockReset();
+    mockQuery.mockReset();
+    mockClientQuery.mockReset();
+    mockClientRelease.mockReset();
+    mockConnect.mockReset();
+    mockConnect.mockResolvedValue({
+      query: mockClientQuery,
+      release: mockClientRelease,
+    });
     consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
   });
 
@@ -37,28 +48,11 @@ describe('Pruebas de perfil - perfilusuario', () => {
 
     expect(res.status).toHaveBeenCalledWith(400);
     expect(res.json).toHaveBeenCalledWith({ error: 'No se pudo identificar al usuario actual.' });
-    expect(mockFrom).not.toHaveBeenCalled();
+    expect(mockQuery).not.toHaveBeenCalled();
   });
 
-  test('obtenerPerfil debe devolver 404 si el usuario no existe en Supabase', async () => {
-    mockFrom.mockImplementation((tabla) => {
-      if (tabla === 'usuario') {
-        return {
-          select: jest.fn().mockReturnValue({
-            eq: jest.fn().mockReturnValue({
-              maybeSingle: jest.fn().mockResolvedValue({ data: null, error: null }),
-            }),
-          }),
-        };
-      }
-      return {
-        select: jest.fn().mockReturnValue({
-          eq: jest.fn().mockReturnValue({
-            limit: jest.fn().mockResolvedValue({ data: [], error: null }),
-          }),
-        }),
-      };
-    });
+  test('obtenerPerfil debe devolver 404 si el usuario no existe en PostgreSQL', async () => {
+    mockQuery.mockResolvedValue({ rows: [] });
 
     const req = { params: { id: '999' }, query: {}, body: {} };
     const res = crearRespuestaFalsa();
@@ -70,62 +64,21 @@ describe('Pruebas de perfil - perfilusuario', () => {
   });
 
   test('obtenerPerfil debe devolver los datos combinados de las 4 tablas correctamente', async () => {
-    mockFrom.mockImplementation((tabla) => {
-      if (tabla === 'usuario') {
-        return {
-          select: jest.fn().mockReturnValue({
-            eq: jest.fn().mockReturnValue({
-              maybeSingle: jest.fn().mockResolvedValue({
-                data: {
-                  id_usuario: 5,
-                  nombre_1: 'Laura',
-                  nombre_2: '',
-                  apellido_1: 'Méndez',
-                  apellido_2: 'Ríos',
-                },
-                error: null,
-              }),
-            }),
-          }),
-        };
-      }
-      if (tabla === 'correo_electronico') {
-        return {
-          select: jest.fn().mockReturnValue({
-            eq: jest.fn().mockReturnValue({
-              limit: jest.fn().mockResolvedValue({
-                data: [{ direccion_email: 'laura@correo.com' }],
-                error: null,
-              }),
-            }),
-          }),
-        };
-      }
-      if (tabla === 'telefono') {
-        return {
-          select: jest.fn().mockReturnValue({
-            eq: jest.fn().mockReturnValue({
-              limit: jest.fn().mockResolvedValue({
-                data: [{ numero: '3101112233' }],
-                error: null,
-              }),
-            }),
-          }),
-        };
-      }
-      if (tabla === 'direccion') {
-        return {
-          select: jest.fn().mockReturnValue({
-            eq: jest.fn().mockReturnValue({
-              limit: jest.fn().mockResolvedValue({
-                data: [{ direccion_completa: 'Calle 80 # 15-20' }],
-                error: null,
-              }),
-            }),
-          }),
-        };
-      }
-    });
+    mockQuery
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id_usuario: 5,
+            nombre_1: 'Laura',
+            nombre_2: '',
+            apellido_1: 'Méndez',
+            apellido_2: 'Ríos',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [{ direccion_email: 'laura@correo.com' }] })
+      .mockResolvedValueOnce({ rows: [{ numero: '3101112233' }] })
+      .mockResolvedValueOnce({ rows: [{ direccion_completa: 'Calle 80 # 15-20' }] });
 
     const req = { params: { id: '5' }, query: {}, body: {} };
     const res = crearRespuestaFalsa();
@@ -160,53 +113,21 @@ describe('Pruebas de perfil - perfilusuario', () => {
     expect(res.json).toHaveBeenCalledWith({
       error: 'Primer nombre, primer apellido y correo son obligatorios.',
     });
-    expect(mockFrom).not.toHaveBeenCalled();
+    expect(mockClientQuery).not.toHaveBeenCalled();
   });
 
   test('actualizarPerfil debe actualizar usuario/correo y crear teléfono/dirección si no existían', async () => {
-    const mockInsertTel = jest.fn().mockResolvedValue({ error: null });
-    const mockInsertDir = jest.fn().mockResolvedValue({ error: null });
-
-    mockFrom.mockImplementation((tabla) => {
-      if (tabla === 'usuario') {
-        return {
-          update: jest.fn().mockReturnValue({
-            eq: jest.fn().mockResolvedValue({ error: null }),
-          }),
-        };
+    mockClientQuery.mockImplementation((sql) => {
+      if (sql.includes('SELECT id_usuario FROM correo_electronico')) {
+        return Promise.resolve({ rows: [{ id_usuario: 5 }] });
       }
-      if (tabla === 'correo_electronico') {
-        return {
-          select: jest.fn().mockReturnValue({
-            eq: jest.fn().mockReturnValue({
-              limit: jest.fn().mockResolvedValue({ data: [{ id_usuario: 5 }], error: null }),
-            }),
-          }),
-          update: jest.fn().mockReturnValue({
-            eq: jest.fn().mockResolvedValue({ error: null }),
-          }),
-        };
+      if (sql.includes('SELECT id_usuario FROM telefono')) {
+        return Promise.resolve({ rows: [] });
       }
-      if (tabla === 'telefono') {
-        return {
-          select: jest.fn().mockReturnValue({
-            eq: jest.fn().mockReturnValue({
-              limit: jest.fn().mockResolvedValue({ data: [], error: null }),
-            }),
-          }),
-          insert: mockInsertTel,
-        };
+      if (sql.includes('SELECT usuario_id_usuario FROM direccion')) {
+        return Promise.resolve({ rows: [] });
       }
-      if (tabla === 'direccion') {
-        return {
-          select: jest.fn().mockReturnValue({
-            eq: jest.fn().mockReturnValue({
-              limit: jest.fn().mockResolvedValue({ data: [], error: null }),
-            }),
-          }),
-          insert: mockInsertDir,
-        };
-      }
+      return Promise.resolve({ rows: [] });
     });
 
     const req = {
@@ -226,8 +147,15 @@ describe('Pruebas de perfil - perfilusuario', () => {
 
     await actualizarPerfil(req, res);
 
-    expect(mockInsertTel).toHaveBeenCalledTimes(1);
-    expect(mockInsertDir).toHaveBeenCalledTimes(1);
+    expect(mockClientQuery).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO telefono'),
+      ['3209998877', 5]
+    );
+    expect(mockClientQuery).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO direccion'),
+      ['Av Boyacá # 10-20', 5]
+    );
+    expect(mockClientRelease).toHaveBeenCalledTimes(1);
     expect(res.json).toHaveBeenCalledWith({
       mensaje: 'Perfil actualizado correctamente.',
       perfil: {
@@ -240,5 +168,27 @@ describe('Pruebas de perfil - perfilusuario', () => {
         direccion: 'Av Boyacá # 10-20',
       },
     });
+  });
+
+  // ERR-04: Va a fallar en ROJO hasta que valides el formato del correo electrónico
+  test('ERR-04: actualizarPerfil debe devolver 400 si el formato del correo es inválido', async () => {
+    const req = {
+      params: { id: '5' },
+      query: {},
+      body: {
+        nombre_1: 'Laura',
+        apellido_1: 'Méndez',
+        email: 'correo-sin-arroba',
+      },
+    };
+    const res = crearRespuestaFalsa();
+
+    await actualizarPerfil(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith({
+      error: 'Formato de correo electrónico inválido.',
+    });
+    expect(mockClientQuery).not.toHaveBeenCalled();
   });
 });

@@ -2,12 +2,16 @@ import { describe, test, expect, jest, beforeEach } from '@jest/globals';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 
-// Doble de acción para Supabase
-const mockFrom = jest.fn();
+// Dobles de acción para PostgreSQL (pool)
+const mockQuery = jest.fn();
+const mockClientQuery = jest.fn();
+const mockRelease = jest.fn();
+const mockConnect = jest.fn();
 
 jest.unstable_mockModule('../config/supabase.js', () => ({
-  supabase: {
-    from: mockFrom,
+  pool: {
+    query: mockQuery,
+    connect: mockConnect,
   },
 }));
 
@@ -20,24 +24,25 @@ const crearRespuestaFalsa = () => {
   return res;
 };
 
-describe('Pruebas de autenticación - authController', () => {
+describe('Pruebas de autenticación - authController (PostgreSQL)', () => {
   const SECRETO_PRUEBA = 'clave_secreta_de_pruebas';
 
   beforeEach(() => {
-    mockFrom.mockReset();
+    mockQuery.mockReset();
+    mockClientQuery.mockReset();
+    mockRelease.mockReset();
+    mockConnect.mockReset();
+    mockConnect.mockResolvedValue({
+      query: mockClientQuery,
+      release: mockRelease,
+    });
     process.env.JWT_TOKEN = SECRETO_PRUEBA;
   });
 
-  //  LOGIN 
+  // LOGIN
 
   test('login debe devolver 401 si el correo no está registrado', async () => {
-    mockFrom.mockReturnValue({
-      select: jest.fn().mockReturnValue({
-        eq: jest.fn().mockReturnValue({
-          single: jest.fn().mockResolvedValue({ data: null, error: { message: 'No encontrado' } }),
-        }),
-      }),
-    });
+    mockQuery.mockResolvedValue({ rows: [] });
 
     const req = { body: { email: 'noexiste@correo.com', password: '123' } };
     const res = crearRespuestaFalsa();
@@ -51,15 +56,16 @@ describe('Pruebas de autenticación - authController', () => {
   test('login debe devolver 401 si la contraseña no coincide con el hash guardado', async () => {
     const hashGuardado = bcrypt.hashSync('ClaveCorrecta123', 4);
 
-    mockFrom.mockReturnValue({
-      select: jest.fn().mockReturnValue({
-        eq: jest.fn().mockReturnValue({
-          single: jest.fn().mockResolvedValue({
-            data: { id_usuario: 10, nombre_1: 'Carlos', id_roles: 1, clave: hashGuardado },
-            error: null,
-          }),
-        }),
-      }),
+    mockQuery.mockResolvedValue({
+      rows: [
+        {
+          id_usuario: 10,
+          nombre_1: 'Carlos',
+          id_roles: 1,
+          clave: hashGuardado,
+          direccion_email: 'carlos@correo.com',
+        },
+      ],
     });
 
     const req = { body: { email: 'carlos@correo.com', password: 'ClaveEquivocada' } };
@@ -74,18 +80,18 @@ describe('Pruebas de autenticación - authController', () => {
   test('login exitoso debe mapear el rol, devolver datos y firmar un JWT válido', async () => {
     const hashGuardado = bcrypt.hashSync('ClaveCorrecta123', 4);
 
-    mockFrom.mockReturnValue({
-      select: jest.fn().mockReturnValue({
-        eq: jest.fn().mockReturnValue({
-          single: jest.fn().mockResolvedValue({
-            data: { id_usuario: 20, nombre_1: 'Ana', id_roles: 2, clave: hashGuardado },
-            error: null,
-          }),
-        }),
-      }),
+    mockQuery.mockResolvedValue({
+      rows: [
+        {
+          id_usuario: 20,
+          nombre_1: 'Ana',
+          id_roles: 2,
+          clave: hashGuardado,
+          direccion_email: 'ana@correo.com',
+        },
+      ],
     });
 
-    // También comprobamos que ignore espacios al inicio/final en la contraseña
     const req = { body: { email: 'ana@correo.com', password: '  ClaveCorrecta123  ' } };
     const res = crearRespuestaFalsa();
 
@@ -103,7 +109,6 @@ describe('Pruebas de autenticación - authController', () => {
       })
     );
 
-    // Verificamos que el token devuelto sea válido y traiga los datos del usuario
     const respuestaEnviada = res.json.mock.calls[0][0];
     const tokenDecodificado = jwt.verify(respuestaEnviada.token, SECRETO_PRUEBA);
     expect(tokenDecodificado.id).toBe(20);
@@ -112,13 +117,7 @@ describe('Pruebas de autenticación - authController', () => {
   });
 
   test('login debe devolver 500 si ocurre una excepción inesperada', async () => {
-    mockFrom.mockReturnValue({
-      select: jest.fn().mockReturnValue({
-        eq: jest.fn().mockReturnValue({
-          single: jest.fn().mockRejectedValue(new Error('Fallo de conexión')),
-        }),
-      }),
-    });
+    mockQuery.mockRejectedValue(new Error('Fallo de conexión'));
 
     const req = { body: { email: 'ana@correo.com', password: '123' } };
     const res = crearRespuestaFalsa();
@@ -129,19 +128,16 @@ describe('Pruebas de autenticación - authController', () => {
     expect(res.json).toHaveBeenCalledWith({ error: 'Fallo de conexión' });
   });
 
-  //REGISTRO 
+  // REGISTRO
 
-  test('registro exitoso debe encriptar la clave, asignar rol cliente (1) y guardar datos adicionales', async () => {
-    const mockInsertUsuario = jest.fn().mockReturnValue({
-      select: jest.fn().mockResolvedValue({ data: [{ id_usuario: 55 }], error: null }),
-    });
-
-    mockFrom.mockImplementation((tabla) => {
-      if (tabla === 'usuario') {
-        return { insert: mockInsertUsuario };
-      }
-      return { insert: jest.fn().mockResolvedValue({ error: null }) };
-    });
+  test('registro exitoso debe encriptar la clave, asignar rol cliente (1) y hacer COMMIT', async () => {
+    mockClientQuery
+      .mockResolvedValueOnce({}) // BEGIN
+      .mockResolvedValueOnce({ rows: [{ id_usuario: 55 }] }) // INSERT usuario
+      .mockResolvedValueOnce({}) // INSERT correo_electronico
+      .mockResolvedValueOnce({}) // INSERT telefono
+      .mockResolvedValueOnce({}) // INSERT direccion
+      .mockResolvedValueOnce({}); // COMMIT
 
     const req = {
       body: {
@@ -162,66 +158,69 @@ describe('Pruebas de autenticación - authController', () => {
 
     await registro(req, res);
 
-    // Comprobamos que NO guardó la contraseña en texto plano y forzó rol 1
-    const usuarioInsertado = mockInsertUsuario.mock.calls[0][0][0];
-    expect(usuarioInsertado.id_roles).toBe(1);
-    expect(usuarioInsertado.clave).not.toBe('MiPassword2026');
-    expect(bcrypt.compareSync('MiPassword2026', usuarioInsertado.clave)).toBe(true);
+    // Verificamos los valores enviados al INSERT INTO usuario (llamada índice 1)
+    const paramsUsuario = mockClientQuery.mock.calls[1][1];
+    const claveGuardada = paramsUsuario[6];
+    const rolGuardado = paramsUsuario[8];
 
-    expect(res.json).toHaveBeenCalledWith({ mensaje: 'Registro completo en Supabase' });
+    expect(rolGuardado).toBe(1);
+    expect(claveGuardada).not.toBe('MiPassword2026');
+    expect(bcrypt.compareSync('MiPassword2026', claveGuardada)).toBe(true);
+
+    expect(mockClientQuery).toHaveBeenCalledWith('BEGIN');
+    expect(mockClientQuery).toHaveBeenCalledWith('COMMIT');
+    expect(mockRelease).toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith({ mensaje: 'Registro completo en PostgreSQL' });
   });
 
-  test('registro debe devolver 500 si Supabase rechaza el usuario (ej. documento duplicado)', async () => {
-    mockFrom.mockReturnValue({
-      insert: jest.fn().mockReturnValue({
-        select: jest.fn().mockResolvedValue({
-          data: null,
-          error: { message: 'duplicate key value' },
-        }),
-      }),
-    });
-
-    const req = { body: { nombre_1: 'Juan', documento: '10101010', clave: 'MiPassword2026' } };
-    const res = crearRespuestaFalsa();
-
-    await registro(req, res);
-
-    expect(res.status).toHaveBeenCalledWith(500);
-    expect(res.json).toHaveBeenCalledWith({
-      error: 'Error al guardar en Supabase',
-      detalle: 'duplicate key value',
-    });
-  });
-
-  test('registro debe devolver 500 si falla al guardar correo, teléfono o dirección', async () => {
-    mockFrom.mockImplementation((tabla) => {
-      if (tabla === 'usuario') {
-        return {
-          insert: jest.fn().mockReturnValue({
-            select: jest.fn().mockResolvedValue({ data: [{ id_usuario: 55 }], error: null }),
-          }),
-        };
-      }
-      if (tabla === 'correo_electronico') {
-        return { insert: jest.fn().mockResolvedValue({ error: { message: 'Correo duplicado' } }) };
-      }
-      return { insert: jest.fn().mockResolvedValue({ error: null }) };
-    });
+  test('registro debe hacer ROLLBACK y devolver 500 si falla al guardar en PostgreSQL', async () => {
+    mockClientQuery
+      .mockResolvedValueOnce({}) // BEGIN
+      .mockRejectedValueOnce(new Error('duplicate key value')) // Falla INSERT usuario
+      .mockResolvedValueOnce({}); // ROLLBACK
 
     const req = {
       body: {
         nombre_1: 'Juan',
+        documento: '10101010',
         clave: 'MiPassword2026',
-        email: 'repetido@correo.com',
-        numero_tel: '3001234567',
-        direccion_comp: 'Calle 10',
+        email: 'juan@correo.com',
       },
     };
     const res = crearRespuestaFalsa();
 
     await registro(req, res);
 
+    expect(mockClientQuery).toHaveBeenCalledWith('ROLLBACK');
+    expect(mockRelease).toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(500);
-    expect(res.json).toHaveBeenCalledWith({ error: 'Error al vincular datos adicionales' });
+    expect(res.json).toHaveBeenCalledWith({
+      error: 'Error al guardar en PostgreSQL',
+      detalle: 'duplicate key value',
+    });
+  });
+
+  // ERR-01: Esta prueba va a fallar en ROJO hasta que valides la clave en authController.js
+  test('ERR-01: registro debe devolver 400 si falta la contraseña', async () => {
+    const req = {
+      body: {
+        nombre_1: 'Juan',
+        email: 'juan@correo.com',
+      },
+    };
+    const res = crearRespuestaFalsa();
+
+    await registro(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
   });
 });
+// ERR-02: Esta prueba va a fallar en ROJO hasta que valides email y password en login
+  test('ERR-02: login debe devolver 400 si falta el correo o la contraseña', async () => {
+    const req = { body: { email: 'ana@correo.com' } }; // sin password
+    const res = crearRespuestaFalsa();
+
+    await login(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+  });

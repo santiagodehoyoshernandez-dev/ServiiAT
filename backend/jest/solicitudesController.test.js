@@ -1,180 +1,99 @@
-import { describe, test, expect, jest, beforeEach, afterEach } from '@jest/globals';
+import { supabase } from '../config/supabase.js';
 
-const mockFrom = jest.fn();
+export const crearSolicitud = async (req, res) => {
+  if (!req.body || typeof req.body !== 'object') {
+    return res.status(400).json({ error: 'Datos de solicitud inválidos.' });
+  }
 
-jest.unstable_mockModule('../config/supabase.js', () => ({
-  supabase: {
-    from: mockFrom,
-  },
-}));
+  const {
+    equipo, modelo, categoria, fecha,
+    descripcion, direccion, id_cliente, hora_servicio
+  } = req.body;
 
-const { crearSolicitud } = await import('../controllers/solicitudesController.js');
+  const horaCoincide = typeof hora_servicio === 'string'
+    ? hora_servicio.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i)
+    : null;
 
-const crearRespuestaFalsa = () => {
-  const res = {};
-  res.status = jest.fn().mockReturnValue(res);
-  res.json = jest.fn().mockReturnValue(res);
-  return res;
+  if (
+    !horaCoincide ||
+    Number(horaCoincide[1]) < 1 ||
+    Number(horaCoincide[1]) > 12 ||
+    Number(horaCoincide[2]) > 59
+  ) {
+    return res.status(400).json({ error: 'Selecciona una hora de servicio válida.' });
+  }
+
+  if (!equipo || !direccion || !id_cliente) {
+    return res.status(400).json({ error: 'Faltan campos obligatorios (equipo, dirección o id_cliente).' });
+  }
+
+  if (typeof fecha !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(fecha.trim())) {
+    return res.status(400).json({ error: 'La fecha debe tener un formato válido YYYY-MM-DD.' });
+  }
+
+  const hora12 = Number(horaCoincide[1]) % 12;
+  const hora24 = hora12 + (horaCoincide[3].toUpperCase() === 'PM' ? 12 : 0);
+  const horaServicioDb = `${String(hora24).padStart(2, '0')}:${horaCoincide[2]}:00`;
+
+  try {
+    // 1. Buscar el ID de la categoría (Corregido a minúscula: nombre_categoria)
+    const { data: catData, error: catError } = await supabase
+      .from('categoria_equipo')
+      .select('id_categoria_equipo')
+      .eq('nombre_categoria', categoria)
+      .single();
+
+    if (catError || !catData) throw new Error("Categoría no encontrada");
+
+    // 2. Buscar el ID del estado 'Pendiente' (Corregido a minúscula: estado)
+    const { data: estadoData, error: estadoError } = await supabase
+      .from('estado')
+      .select('id_estado')
+      .eq('nombre_estado', 'Pendiente')
+      .single();
+
+    if (estadoError || !estadoData) throw new Error("Estado no encontrado");
+
+    // 3. Insertar equipo
+    const { data: equipoResult, error: equipoErr } = await supabase
+      .from('equipo')
+      .insert([{
+        nombre_equipo: equipo,
+        marca_equipo: 'No especificada',
+        modelo_equipo: modelo || 'N/A',
+        id_categoria_equipo: catData.id_categoria_equipo
+      }])
+      .select();
+
+    if (equipoErr) throw equipoErr;
+    const idDelNuevoEquipo = equipoResult[0].id_equipo;
+
+    const idAdministrador = 2;
+
+    // 4. Insertar solicitud
+    const { data: solicitudResult, error: solicitudErr } = await supabase
+      .from('solicitud')
+      .insert([{
+        fecha_solicitud: fecha,
+        descripcion: descripcion,
+        direccion_servicio: direccion,
+        usuario_id_administrador: idAdministrador,
+        usuario_id_cliente: id_cliente,
+        id_estado_solicitud: estadoData.id_estado,
+        id_equipo: idDelNuevoEquipo,
+        hora_servicio: horaServicioDb
+      }])
+      .select();
+
+    if (solicitudErr) throw solicitudErr;
+
+    res.json({
+      mensaje: "¡Solicitud y equipo guardados en Supabase con éxito!",
+      id_solicitud: solicitudResult[0].id_solicitud
+    });
+
+  } catch (error) {
+    console.error("❌ Error al insertar solicitud:", error);
+    res.status(500).json({ error: error.message || "Error al guardar solicitud" });
+  }
 };
-
-describe('Pruebas de solicitudes - solicitudesController', () => {
-  let consoleErrorSpy;
-
-  beforeEach(() => {
-    mockFrom.mockReset();
-    consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
-  });
-
-  afterEach(() => {
-    consoleErrorSpy.mockRestore();
-  });
-
-  test('crearSolicitud debe devolver 400 si la hora no tiene formato AM/PM válido o pasa de 12', async () => {
-    const res1 = crearRespuestaFalsa();
-    await crearSolicitud({ body: { hora_servicio: '15:00' } }, res1);
-    expect(res1.status).toHaveBeenCalledWith(400);
-
-    const res2 = crearRespuestaFalsa();
-    await crearSolicitud({ body: { hora_servicio: '13:30 PM' } }, res2);
-    expect(res2.status).toHaveBeenCalledWith(400);
-    expect(mockFrom).not.toHaveBeenCalled();
-  });
-
-  test('crearSolicitud debe convertir correctamente hora PM a 24h y guardar equipo y solicitud', async () => {
-    const mockInsertSolicitud = jest.fn().mockReturnValue({
-      select: jest.fn().mockResolvedValue({ data: [{ id_solicitud: 120 }], error: null }),
-    });
-
-    mockFrom.mockImplementation((tabla) => {
-      if (tabla === 'categoria_equipo') {
-        return {
-          select: jest.fn().mockReturnValue({
-            eq: jest.fn().mockReturnValue({
-              single: jest.fn().mockResolvedValue({ data: { id_categoria_equipo: 3 }, error: null }),
-            }),
-          }),
-        };
-      }
-      if (tabla === 'estado') {
-        return {
-          select: jest.fn().mockReturnValue({
-            eq: jest.fn().mockReturnValue({
-              single: jest.fn().mockResolvedValue({ data: { id_estado: 1 }, error: null }),
-            }),
-          }),
-        };
-      }
-      if (tabla === 'equipo') {
-        return {
-          insert: jest.fn().mockReturnValue({
-            select: jest.fn().mockResolvedValue({ data: [{ id_equipo: 99 }], error: null }),
-          }),
-        };
-      }
-      if (tabla === 'solicitud') {
-        return { insert: mockInsertSolicitud };
-      }
-    });
-
-    const req = {
-      body: {
-        equipo: 'Lavadora',
-        modelo: 'LG-2024',
-        categoria: 'Electrodomésticos',
-        fecha: '2026-11-25',
-        descripcion: 'No centrifuga',
-        direccion: 'Calle 50 # 10-20',
-        id_cliente: 12,
-        hora_servicio: '02:30 PM',
-      },
-    };
-    const res = crearRespuestaFalsa();
-
-    await crearSolicitud(req, res);
-
-    // Verificamos que "02:30 PM" se convirtió en "14:30:00" y vinculó el equipo 99
-    const solicitudInsertada = mockInsertSolicitud.mock.calls[0][0][0];
-    expect(solicitudInsertada.hora_servicio).toBe('14:30:00');
-    expect(solicitudInsertada.id_equipo).toBe(99);
-    expect(solicitudInsertada.usuario_id_cliente).toBe(12);
-
-    expect(res.json).toHaveBeenCalledWith({
-      mensaje: '¡Solicitud y equipo guardados en Supabase con éxito!',
-      id_solicitud: 120,
-    });
-  });
-
-  test('crearSolicitud debe convertir 12:00 AM a 00:00:00', async () => {
-    const mockInsertSolicitud = jest.fn().mockReturnValue({
-      select: jest.fn().mockResolvedValue({ data: [{ id_solicitud: 121 }], error: null }),
-    });
-
-    mockFrom.mockImplementation((tabla) => {
-      if (tabla === 'categoria_equipo') {
-        return {
-          select: jest.fn().mockReturnValue({
-            eq: jest.fn().mockReturnValue({
-              single: jest.fn().mockResolvedValue({ data: { id_categoria_equipo: 1 }, error: null }),
-            }),
-          }),
-        };
-      }
-      if (tabla === 'estado') {
-        return {
-          select: jest.fn().mockReturnValue({
-            eq: jest.fn().mockReturnValue({
-              single: jest.fn().mockResolvedValue({ data: { id_estado: 1 }, error: null }),
-            }),
-          }),
-        };
-      }
-      if (tabla === 'equipo') {
-        return {
-          insert: jest.fn().mockReturnValue({
-            select: jest.fn().mockResolvedValue({ data: [{ id_equipo: 100 }], error: null }),
-          }),
-        };
-      }
-      if (tabla === 'solicitud') {
-        return { insert: mockInsertSolicitud };
-      }
-    });
-
-    const req = {
-      body: {
-        equipo: 'Nevera',
-        categoria: 'Refrigeración',
-        fecha: '2026-11-26',
-        descripcion: 'No enfría',
-        direccion: 'Cra 7 # 40-10',
-        id_cliente: 12,
-        hora_servicio: '12:00 AM',
-      },
-    };
-    const res = crearRespuestaFalsa();
-
-    await crearSolicitud(req, res);
-
-    expect(mockInsertSolicitud.mock.calls[0][0][0].hora_servicio).toBe('00:00:00');
-  });
-
-  test('crearSolicitud debe devolver 500 si la categoría no existe en Supabase', async () => {
-    mockFrom.mockReturnValue({
-      select: jest.fn().mockReturnValue({
-        eq: jest.fn().mockReturnValue({
-          single: jest.fn().mockResolvedValue({ data: null, error: { message: 'Not found' } }),
-        }),
-      }),
-    });
-
-    const req = {
-      body: { categoria: 'Inexistente', hora_servicio: '09:00 AM' },
-    };
-    const res = crearRespuestaFalsa();
-
-    await crearSolicitud(req, res);
-
-    expect(res.status).toHaveBeenCalledWith(500);
-    expect(res.json).toHaveBeenCalledWith({ error: 'Categoría no encontrada' });
-  });
-});

@@ -78,7 +78,7 @@ describe('Pruebas del componente RecuperarContrasena', () => {
     });
 
     expect(global.fetch).toHaveBeenCalledWith(
-      'https://localhost:3001/api/recuperar-contrasena',
+      expect.stringContaining('/api/recuperar-contrasena'),
       expect.objectContaining({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -129,5 +129,16 @@ describe('Pruebas del componente RecuperarContrasena', () => {
       expect(screen.getByText('Error de conexión con el servidor.')).toBeInTheDocument();
     });
     expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  // Prueba 6 (ERR-FE-03): Falla en ROJO hasta validar longitud mínima de 8 caracteres
+  test('ERR-FE-03: debe mostrar error y no llamar a fetch si la nueva contraseña tiene menos de 8 caracteres', async () => {
+    const { container } = render(<RecuperarContrasena />);
+
+    llenarFormulario(container, 'nicolas@correo.com', '123', '123');
+    fireEvent.click(screen.getByRole('button', { name: /Guardar Nueva Contraseña/i }));
+
+    expect(await screen.findByText('La contraseña debe tener al menos 8 caracteres.')).toBeInTheDocument();
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 });

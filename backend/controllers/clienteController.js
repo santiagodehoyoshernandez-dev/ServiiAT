@@ -2,6 +2,9 @@ import { pool } from '../config/supabase.js';
 
 export const obtenerHistorialCliente = async (req, res) => {
   const { id } = req.params; // El ID del cliente que inició sesión
+  if (!id || !/^\d+$/.test(String(id))) {
+    return res.status(400).json({ error: "ID de cliente inválido" });
+  }
 
   try {
     const queryHistorial = `

@@ -151,6 +151,9 @@ export const crearOrdenPaypal = async (req, res) => {
     return res.status(400).json({ error: 'La solicitud indicada no es válida.' });
   }
 
+  if (!req.auth?.id) {
+    return res.status(401).json({ error: 'Usuario no autenticado.' });
+  }
   try {
     const { orden, ticket } = await obtenerOrdenDelCliente(idSolicitud, req.auth.id);
     if (ticket) {

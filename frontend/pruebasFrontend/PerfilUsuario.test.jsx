@@ -56,7 +56,7 @@ describe('Pruebas del componente PerfilUsuario', () => {
     expect(screen.getByText('cliente')).toBeInTheDocument();
 
     expect(fetchseguro).toHaveBeenCalledWith(
-      'https://localhost:3001/api/perfil?id=10&email=nicolas%40correo.com'
+      expect.stringContaining('/api/perfil?id=10&email=nicolas%40correo.com')
     );
   });
 
@@ -113,7 +113,7 @@ describe('Pruebas del componente PerfilUsuario', () => {
 
     await waitFor(() => {
       expect(fetchseguro).toHaveBeenCalledWith(
-        'https://localhost:3001/api/perfil',
+        expect.stringContaining('/api/perfil'),
         expect.objectContaining({
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
@@ -154,5 +154,27 @@ describe('Pruebas del componente PerfilUsuario', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('El correo ya está en uso.');
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  // Prueba 5 (ERR-FE-04): Falla en ROJO hasta validar campos obligatorios con .trim()
+  test('ERR-FE-04: debe mostrar error y no enviar PUT si un campo obligatorio tiene solo espacios en blanco', async () => {
+    sessionStorage.setItem('id_usuario', '10');
+
+    fetchseguro.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ perfil: perfilMock }),
+    });
+
+    render(<PerfilUsuario />);
+
+    const inputNombre = await screen.findByLabelText('Primer nombre');
+    fireEvent.change(inputNombre, { target: { value: '   ' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Guardar cambios/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Primer nombre, primer apellido y correo son obligatorios.'
+    );
+    expect(fetchseguro).toHaveBeenCalledTimes(1); // Solo el GET inicial, nunca el PUT
   });
 });

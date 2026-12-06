@@ -139,11 +139,11 @@ describe('Pruebas del componente ClienteDashboard', () => {
 
     await waitFor(() => {
       expect(fetchseguro).toHaveBeenCalledWith(
-        'https://localhost:3001/api/pagos/solicitudes/10/paypal/orden',
+        expect.stringContaining('/api/pagos/solicitudes/10/paypal/orden'),
         { method: 'POST' }
       );
       expect(fetchseguro).toHaveBeenCalledWith(
-        'https://localhost:3001/api/pagos/solicitudes/10/paypal/capturar',
+        expect.stringContaining('/api/pagos/solicitudes/10/paypal/capturar'),
         expect.objectContaining({
           method: 'POST',
           body: JSON.stringify({ orderID: 'ORDER-123' }),
@@ -157,5 +157,23 @@ describe('Pruebas del componente ClienteDashboard', () => {
     // Probamos el botón de imprimir ticket
     fireEvent.click(screen.getByRole('button', { name: /Imprimir ticket/i }));
     expect(window.print).toHaveBeenCalledTimes(1);
+  });
+
+  // Prueba 6 (ERR-FE-05): Falla en ROJO hasta validar clientId y tasaCopUsd > 0
+  test('ERR-FE-05: debe mantener pagos deshabilitados si PayPal llega sin clientId o con tasa inválida', async () => {
+    sessionStorage.setItem('id_usuario', '5');
+    fetchseguro
+      .mockResolvedValueOnce({ ok: true, json: async () => [solicitudesMock[0]] })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ modo: 'paypal', clientId: '', tasaCopUsd: 0 }),
+      });
+
+    render(<ClienteDashboard />);
+
+    expect(
+      await screen.findByText(/Los pagos no están habilitados actualmente\./i)
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Pagar con PayPal/i })).not.toBeInTheDocument();
   });
 });

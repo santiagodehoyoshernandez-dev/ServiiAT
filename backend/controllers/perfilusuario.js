@@ -108,6 +108,10 @@ export const actualizarPerfil = async (req, res) => {
       return res.status(400).json({ error: 'Primer nombre, primer apellido y correo son obligatorios.' });
     }
 
+    const regexEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!regexEmail.test(email)) {
+      return res.status(400).json({ error: 'Formato de correo electrónico inválido.' });
+    }
     await client.query('BEGIN');
 
     // 1. Actualizar tabla usuario

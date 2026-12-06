@@ -1,10 +1,10 @@
 import { describe, test, expect, jest, beforeEach, afterEach } from '@jest/globals';
 
-const mockFrom = jest.fn();
+const mockQuery = jest.fn();
 
 jest.unstable_mockModule('../config/supabase.js', () => ({
-  supabase: {
-    from: mockFrom,
+  pool: {
+    query: mockQuery,
   },
 }));
 
@@ -21,7 +21,7 @@ describe('Pruebas de cliente - clienteController', () => {
   let consoleErrorSpy;
 
   beforeEach(() => {
-    mockFrom.mockReset();
+    mockQuery.mockReset();
     consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
   });
 
@@ -29,75 +29,44 @@ describe('Pruebas de cliente - clienteController', () => {
     consoleErrorSpy.mockRestore();
   });
 
-  test('obtenerHistorialCliente debe devolver [] sin consultar órdenes si el cliente no tiene solicitudes', async () => {
-    mockFrom.mockReturnValue({
-      select: jest.fn().mockReturnValue({
-        eq: jest.fn().mockReturnValue({
-          order: jest.fn().mockResolvedValue({ data: [], error: null }),
-        }),
-      }),
-    });
+  test('obtenerHistorialCliente debe devolver [] si el cliente no tiene solicitudes', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [] });
 
     const req = { params: { id: '12' } };
     const res = crearRespuestaFalsa();
 
     await obtenerHistorialCliente(req, res);
 
-    expect(mockFrom).toHaveBeenCalledTimes(1);
+    expect(mockQuery).toHaveBeenCalledTimes(1);
     expect(res.json).toHaveBeenCalledWith([]);
   });
 
-  test('obtenerHistorialCliente debe cruzar precios y marcar correctamente servicios pagados y pendientes', async () => {
-    mockFrom.mockImplementation((tabla) => {
-      if (tabla === 'solicitud') {
-        return {
-          select: jest.fn().mockReturnValue({
-            eq: jest.fn().mockReturnValue({
-              order: jest.fn().mockResolvedValue({
-                data: [
-                  {
-                    id_solicitud: 101,
-                    fecha_solicitud: '2026-11-20',
-                    descripcion: 'Cambio de motor',
-                    direccion_servicio: 'Calle 10',
-                    estado: { nombre_estado: 'Finalizado' },
-                    equipo: { nombre_equipo: 'Lavadora', marca_equipo: 'Samsung' },
-                  },
-                  {
-                    id_solicitud: 102,
-                    fecha_solicitud: '2026-11-21',
-                    descripcion: 'Revisión general',
-                    direccion_servicio: 'Calle 20',
-                    estado: null,
-                    equipo: null,
-                  },
-                ],
-                error: null,
-              }),
-            }),
-          }),
-        };
-      }
-      if (tabla === 'orden_servicio') {
-        return {
-          select: jest.fn().mockReturnValue({
-            in: jest.fn().mockResolvedValue({
-              data: [{ id_orden_servicio: 500, id_solicitud: 101, precio_servicio: 120000 }],
-              error: null,
-            }),
-          }),
-        };
-      }
-      if (tabla === 'ticket') {
-        return {
-          select: jest.fn().mockReturnValue({
-            in: jest.fn().mockResolvedValue({
-              data: [{ id_orden_servicio: 500 }],
-              error: null,
-            }),
-          }),
-        };
-      }
+  test('obtenerHistorialCliente debe formatear precios y marcar servicios pagados y pendientes', async () => {
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id_solicitud: 101,
+          fecha_solicitud: '2026-11-20',
+          descripcion: 'Cambio de motor',
+          direccion_servicio: 'Calle 10',
+          nombre_estado: 'Finalizado',
+          nombre_equipo: 'Lavadora',
+          marca_equipo: 'Samsung',
+          precio_servicio: '120000',
+          id_ticket: 500,
+        },
+        {
+          id_solicitud: 102,
+          fecha_solicitud: '2026-11-21',
+          descripcion: 'Revisión general',
+          direccion_servicio: 'Calle 20',
+          nombre_estado: null,
+          nombre_equipo: null,
+          marca_equipo: null,
+          precio_servicio: null,
+          id_ticket: null,
+        },
+      ],
     });
 
     const req = { params: { id: '12' } };
@@ -131,14 +100,8 @@ describe('Pruebas de cliente - clienteController', () => {
     ]);
   });
 
-  test('obtenerHistorialCliente debe devolver 500 si Supabase falla', async () => {
-    mockFrom.mockReturnValue({
-      select: jest.fn().mockReturnValue({
-        eq: jest.fn().mockReturnValue({
-          order: jest.fn().mockResolvedValue({ data: null, error: new Error('DB caída') }),
-        }),
-      }),
-    });
+  test('obtenerHistorialCliente debe devolver 500 si PostgreSQL falla', async () => {
+    mockQuery.mockRejectedValueOnce(new Error('DB caída'));
 
     const req = { params: { id: '12' } };
     const res = crearRespuestaFalsa();
@@ -150,5 +113,16 @@ describe('Pruebas de cliente - clienteController', () => {
       error: 'Error al cargar historial',
       detalle: 'DB caída',
     });
+  });
+
+  // ERR-04: Va a fallar en ROJO hasta que valides que req.params.id sea un número válido
+  test('ERR-04: obtenerHistorialCliente debe devolver 400 si el ID del cliente no es numérico', async () => {
+    const req = { params: { id: 'abc' } };
+    const res = crearRespuestaFalsa();
+
+    await obtenerHistorialCliente(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(mockQuery).not.toHaveBeenCalled();
   });
 });

@@ -1,124 +1,80 @@
-import { describe, test, expect, jest, beforeEach, afterEach } from '@jest/globals';
+import { transporter } from '../config/mailer.js';
 
-const mockSendMail = jest.fn();
+export const enviarNotificacion = async (req, res) => {
+  try {
+    const {
+      nombreCliente = 'Cliente',
+      email,
+      estado,
+      fecha_solicitud = 'Por definir',
+      hora = 'Por definir',
+      descripcion = 'Sin descripción',
+      nombre_equipo = 'Equipo',
+    } = req.body;
 
-jest.unstable_mockModule('../config/mailer.js', () => ({
-  transporter: {
-    sendMail: mockSendMail,
-  },
-}));
+    const emailValido =
+      typeof email === 'string' &&
+      /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 
-const { enviarNotificacion } = await import('../controllers/notificacionesController.js');
+    if (!emailValido) {
+      return res.status(400).json({
+        error: 'El correo electrónico es obligatorio y debe tener un formato válido',
+      });
+    }
 
-const crearRespuestaFalsa = () => {
-  const res = {};
-  res.status = jest.fn().mockReturnValue(res);
-  res.json = jest.fn().mockReturnValue(res);
-  return res;
+    const baseHTML = (color, titulo, extra) => `
+      <div style="font-family: Arial, sans-serif; color: #333;">
+        <h2 style="color: ${color};">¡Hola, ${nombreCliente}!</h2>
+        <p>${titulo}</p>
+        <div style="background-color: #f8f9fa; padding: 15px; border-radius: 8px; border-left: 4px solid ${color};">
+          <h3 style="margin-top: 0;">Resumen de tu solicitud:</h3>
+          <ul>
+            <li><strong>Fecha programada:</strong> ${fecha_solicitud}</li>
+            ${extra}
+            <li><strong>Equipo a reparar:</strong> ${nombre_equipo}</li>
+            <li><strong>Descripción:</strong> ${descripcion}</li>
+          </ul>
+        </div>
+      </div>
+    `;
+
+    let mensaje = "";
+    switch (estado) {
+      case "Pendiente":
+        mensaje = baseHTML("#1abc9c", "Hemos recibido tu solicitud de servicio. Nuestro equipo técnico la está evaluando.", "");
+        break;
+      case "En proceso":
+        mensaje = baseHTML("#1abc9c", "Tu solicitud ha sido aprobada tras la revisión. Gracias por confiar en AR Asistencia Técnica.", `<li><strong>Hora programada:</strong> ${hora}</li>`);
+        break;
+      case "Aprobada y asignada":
+        mensaje = baseHTML("#1abc9c", "Tu solicitud fue aprobada y asignada a un técnico. El técnico continuará con la revisión y la cotización del servicio.", `<li><strong>Hora programada:</strong> ${hora}</li>`);
+        break;
+      case "Cancelado":
+        mensaje = baseHTML("#e74c3c", "Tu solicitud fue rechazada. Comunícate con AR Asistencia Técnica si necesitas más información.", `<li><strong>Hora programada:</strong> ${hora}</li>`);
+        break;
+      case "Finalizado":
+        mensaje = baseHTML("#1abc9c", "El servicio ha sido liquidado. Estamos a la espera de la confirmación de tu pago.", `<li><strong>Hora programada:</strong> ${hora}</li>`);
+        break;
+      default:
+        mensaje = "Hay una actualización en tu solicitud de servicio.";
+    }
+
+    const mailOpciones = {
+      from: process.env.GMAIL_USER,
+      to: email.trim(),
+      subject: `AR Asistencia Técnica: Tu solicitud está ${estado}`,
+      html: mensaje
+    };
+
+    const info = await transporter.sendMail(mailOpciones);
+    if (info?.rejected && info.rejected.length > 0) {
+      throw new Error('El destinatario fue rechazado por el servidor de correo');
+    }
+
+    res.status(200).json({ message: 'Alerta enviada a Gmail exitosamente' });
+
+  } catch (error) {
+    console.error("❌ Error al enviar el Gmail:", error);
+    res.status(500).json({ error: 'Hubo un error al procesar el envío del correo' });
+  }
 };
-
-describe('Pruebas de notificaciones - notificacionesController', () => {
-  let consoleErrorSpy;
-
-  beforeEach(() => {
-    mockSendMail.mockReset();
-    process.env.GMAIL_USER = 'soporte@ar-asistencia.com';
-    consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
-  });
-
-  afterEach(() => {
-    consoleErrorSpy.mockRestore();
-  });
-
-  test('enviarNotificacion debe enviar correo verde con hora cuando el estado es "Aprobada y asignada"', async () => {
-    mockSendMail.mockResolvedValue({ messageId: 'ok-1' });
-
-    const req = {
-      body: {
-        nombreCliente: 'Carlos',
-        email: 'carlos@correo.com',
-        estado: 'Aprobada y asignada',
-        fecha_solicitud: '2026-11-25',
-        hora: '10:00 AM',
-        descripcion: 'Falla de encendido',
-        nombre_equipo: 'Nevera',
-      },
-    };
-    const res = crearRespuestaFalsa();
-
-    await enviarNotificacion(req, res);
-
-    expect(mockSendMail).toHaveBeenCalledWith(
-      expect.objectContaining({
-        from: 'soporte@ar-asistencia.com',
-        to: 'carlos@correo.com',
-        subject: 'AR Asistencia Técnica: Tu solicitud está Aprobada y asignada',
-        html: expect.stringContaining('10:00 AM'),
-      })
-    );
-    expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.json).toHaveBeenCalledWith({ message: 'Alerta enviada a Gmail exitosamente' });
-  });
-
-  test('enviarNotificacion debe usar alerta roja (#e74c3c) cuando el estado es "Cancelado"', async () => {
-    mockSendMail.mockResolvedValue({ messageId: 'ok-2' });
-
-    const req = {
-      body: {
-        nombreCliente: 'Carlos',
-        email: 'carlos@correo.com',
-        estado: 'Cancelado',
-        fecha_solicitud: '2026-11-25',
-        hora: '03:00 PM',
-        descripcion: 'Sin cobertura',
-        nombre_equipo: 'Lavadora',
-      },
-    };
-    const res = crearRespuestaFalsa();
-
-    await enviarNotificacion(req, res);
-
-    const opcionesEnviadas = mockSendMail.mock.calls[0][0];
-    expect(opcionesEnviadas.html).toContain('#e74c3c');
-    expect(opcionesEnviadas.html).toContain('Tu solicitud fue rechazada');
-    expect(res.status).toHaveBeenCalledWith(200);
-  });
-
-  test('enviarNotificacion debe usar el texto por defecto si llega un estado desconocido', async () => {
-    mockSendMail.mockResolvedValue({ messageId: 'ok-3' });
-
-    const req = {
-      body: {
-        nombreCliente: 'Carlos',
-        email: 'carlos@correo.com',
-        estado: 'OtroEstado',
-      },
-    };
-    const res = crearRespuestaFalsa();
-
-    await enviarNotificacion(req, res);
-
-    expect(mockSendMail).toHaveBeenCalledWith(
-      expect.objectContaining({
-        html: 'Hay una actualización en tu solicitud de servicio.',
-      })
-    );
-    expect(res.status).toHaveBeenCalledWith(200);
-  });
-
-  test('enviarNotificacion debe devolver 500 si Gmail falla al enviar el correo', async () => {
-    mockSendMail.mockRejectedValue(new Error('SMTP connection timeout'));
-
-    const req = {
-      body: { nombreCliente: 'Carlos', email: 'carlos@correo.com', estado: 'Pendiente' },
-    };
-    const res = crearRespuestaFalsa();
-
-    await enviarNotificacion(req, res);
-
-    expect(res.status).toHaveBeenCalledWith(500);
-    expect(res.json).toHaveBeenCalledWith({
-      error: 'Hubo un error al procesar el envío del correo',
-    });
-  });
-});

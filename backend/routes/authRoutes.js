@@ -1,4 +1,4 @@
-import { Router,  } from "express";
+import { Router} from "express";
 import { registro, login , recuperarcontrasena} from '../controllers/authController.js';
 
 const router = Router();

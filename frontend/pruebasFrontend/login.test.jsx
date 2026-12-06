@@ -69,7 +69,7 @@ describe('Pruebas del componente Login', () => {
 
     await waitFor(() => {
       expect(global.fetch).toHaveBeenCalledWith(
-        'https://localhost:3001/api/login',
+        expect.stringContaining('/api/login'),
         expect.objectContaining({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -169,5 +169,17 @@ describe('Pruebas del componente Login', () => {
 
     expect(await screen.findByText('Error de conexión.')).toBeInTheDocument();
     expect(mockSetEstaAutenticado).not.toHaveBeenCalled();
+  });
+
+  // Prueba 6 (ERR-FE-02): Falla en ROJO hasta validar espacios en blanco en handleLogin
+  test('ERR-FE-02: debe mostrar error y no llamar a fetch si la contraseña son solo espacios en blanco', async () => {
+    const { container } = render(
+      <Login setEstaAutenticado={mockSetEstaAutenticado} setRol={mockSetRol} />
+    );
+
+    enviarCredenciales(container, 'nicolas@correo.com', '   ');
+
+    expect(await screen.findByText('Completa tu correo y contraseña.')).toBeInTheDocument();
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 });

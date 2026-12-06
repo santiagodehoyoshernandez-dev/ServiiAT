@@ -16,6 +16,10 @@ const Login = ({ setEstaAutenticado, setRol }) => {
   const handleLogin = async (e) => {
     e.preventDefault();
     setError("");
+    if (!email.trim() || !password.trim()) {
+  setError("Completa tu correo y contraseña.");
+  return;
+}
     setLoading(true);
 
     try {

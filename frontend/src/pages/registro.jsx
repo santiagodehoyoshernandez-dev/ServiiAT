@@ -46,8 +46,7 @@ const Registro = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-
-    if (formData.clave.length < 8) {
+if (formData.clave.trim().length < 8) {
       alert("La clave debe tener al menos 8 caracteres.");
       return;
     }

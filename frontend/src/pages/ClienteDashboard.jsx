@@ -58,22 +58,28 @@ const ClienteDashboard = () => {
       const data = await historialRes.json();
       setMisSolicitudes(data);
 
+    
       // Consulta el modo de pago sin romper el historial si la ruta no está activa
       try {
         const modoRes = await fetchseguro("/api/pagos/modo");
         if (modoRes.ok) {
           const configuracionPago = await modoRes.json();
-          if (["paypal", "deshabilitado"].includes(configuracionPago.modo)) {
-            setModoPago(configuracionPago.modo);
-            if (configuracionPago.modo === "paypal") {
-              setPaypalClientId(configuracionPago.clientId);
-              setTasaCopUsd(Number(configuracionPago.tasaCopUsd));
-            }
+          if (
+            configuracionPago.modo === "paypal" &&
+            configuracionPago.clientId &&
+            Number(configuracionPago.tasaCopUsd) > 0
+          ) {
+            setModoPago("paypal");
+            setPaypalClientId(configuracionPago.clientId);
+            setTasaCopUsd(Number(configuracionPago.tasaCopUsd));
+          } else {
+            setModoPago("deshabilitado");
           }
         }
       } catch {
         setModoPago("deshabilitado");
       }
+      
     } catch (error) {
       console.error("Error:", error);
       setErrorLocal(error.message || "Ocurrió un problema al conectar con el historial.");

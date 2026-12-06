@@ -10,6 +10,11 @@ export const registro = async (req, res) => {
   } = req.body;
   const id_roles = 1;
 
+
+  if (!clave || !clave.trim()) {
+  return res.status(400).json({ mensaje: 'La contraseña es requerida' });
+}
+
   const salt = bcrypt.genSaltSync(10);
   const claveHasheada = bcrypt.hashSync(clave.trim(), salt);
 
@@ -63,6 +68,9 @@ export const registro = async (req, res) => {
 
 export const login = async (req, res) => {
   const { email, password } = req.body;
+  if (!email || !email.trim() || !password || !password.trim()) {
+    return res.status(400).json({ mensaje: 'Correo y contraseña requeridos' });
+  }
 
   try {
     const { rows } = await pool.query(

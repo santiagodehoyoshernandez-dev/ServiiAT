@@ -75,6 +75,11 @@ function PerfilUsuario() {
 
   const guardarPerfil = async (event) => {
     event.preventDefault();
+    if (!perfil.nombre_1.trim() || !perfil.apellido_1.trim() || !perfil.email.trim()) {
+      setError("Primer nombre, primer apellido y correo son obligatorios.");
+      setMensaje("");
+      return;
+    }
     setGuardando(true);
     setError("");
     setMensaje("");
